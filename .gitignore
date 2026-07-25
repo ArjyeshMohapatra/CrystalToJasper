@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+**/build/
+out/
+tmp/
+
+# Kotlin / Java
+.kotlin/
+*.class
+*.log
+
+# IDEs
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+
+# OS files
+.DS_Store
+Thumbs.db
+libs/
