@@ -16,13 +16,9 @@ class CrystalExtractor {
 
     private val jsonFormatter = Json { prettyPrint = true }
 
-    /**
-     * Entry point: Extracts a Crystal Report (.rpt) file from disk into an RmefReport object.
-     */
     fun extractFromFile(rptFilePath: String): RmefReport {
         val clientDoc = ReportClientDocument()
         clientDoc.open(rptFilePath, 0)
-        
         try {
             return parseMainDocument(clientDoc, File(rptFilePath).nameWithoutExtension)
         } finally {
@@ -30,178 +26,73 @@ class CrystalExtractor {
         }
     }
 
-    /**
-     * Parses the primary parent ReportClientDocument.
-     */
     fun parseMainDocument(clientDoc: ReportClientDocument, reportName: String): RmefReport {
         val printOptions = clientDoc.printOutputController.printOptions
         val pageMargins = printOptions.pageMargins
-
         val pageSetup = PageSetup(
             widthInTwips = printOptions.contentWidth,
             heightInTwips = printOptions.contentHeight,
-            margins = Margins(
-                topTwips = pageMargins.top,
-                bottomTwips = pageMargins.bottom,
-                leftTwips = pageMargins.left,
-                rightTwips = pageMargins.right
-            ),
-            orientation = if (printOptions.paperOrientation == PaperOrientation.landscape) 
-                Orientation.LANDSCAPE else Orientation.PORTRAIT
+            margins = Margins(topTwips = pageMargins.top, bottomTwips = pageMargins.bottom, leftTwips = pageMargins.left, rightTwips = pageMargins.right),
+            orientation = if (printOptions.paperOrientation == PaperOrientation.landscape) Orientation.LANDSCAPE else Orientation.PORTRAIT
         )
-
-        return parseReportContent(
-            reportDefController = clientDoc.reportDefController,
-            dataDefController = clientDoc.dataDefController,
-            mainClientDoc = clientDoc,
-            reportName = reportName,
-            pageSetup = pageSetup
-        )
+        return parseReportContent(clientDoc.reportDefController, clientDoc.dataDefController, clientDoc, reportName, pageSetup)
     }
 
-    /**
-     * Parses a child subreport ISubreportClientDocument.
-     */
-    fun parseSubreportDocument(
-        subDoc: ISubreportClientDocument, 
-        mainClientDoc: ReportClientDocument, 
-        reportName: String
-    ): RmefReport {
-        return parseReportContent(
-            reportDefController = subDoc.reportDefController,
-            dataDefController = subDoc.dataDefController,
-            mainClientDoc = mainClientDoc,
-            reportName = reportName,
-            pageSetup = PageSetup() // Subreports inherit page layout from parent
-        )
+    fun parseSubreportDocument(subDoc: ISubreportClientDocument, mainClientDoc: ReportClientDocument, reportName: String): RmefReport {
+        return parseReportContent(subDoc.reportDefController, subDoc.dataDefController, mainClientDoc, reportName, PageSetup())
     }
 
-    /**
-     * Shared parser using ReportDefController and DataDefController interfaces.
-     */
-    private fun parseReportContent(
-        reportDefController: ReportDefController,
-        dataDefController: DataDefController,
-        mainClientDoc: ReportClientDocument,
-        reportName: String,
-        pageSetup: PageSetup
-    ): RmefReport {
-        val reportDef = reportDefController.reportDefinition
-
-        // 1. Extract Data Source & Parameters
+    private fun parseReportContent(reportDefController: ReportDefController, dataDefController: DataDefController, mainClientDoc: ReportClientDocument, reportName: String, pageSetup: PageSetup): RmefReport {
         val dataSourceDef = extractDataSource(dataDefController)
-
-        // 2. Extract Formulas
         val formulas = extractFormulas(dataDefController)
-
-        // 3. Extract Layout Sections & Elements
         val sections = mutableListOf<RmefSection>()
-        val areas = reportDef.areas
+        val areas = reportDefController.reportDefinition.areas
 
         for (i in 0 until areas.size) {
             val area = areas[i] as IArea
             val areaSections = area.sections
-
             for (j in 0 until areaSections.size) {
-                val sec = areaSections[j] as ISection
-                sections.add(parseSection(reportDefController, sec, area.kind, mainClientDoc))
+                sections.add(parseSection(reportDefController, areaSections[j] as ISection, area.kind, mainClientDoc))
             }
         }
-
-        return RmefReport(
-            reportName = reportName,
-            pageSetup = pageSetup,
-            dataSource = dataSourceDef,
-            formulas = formulas,
-            sections = sections
-        )
+        return RmefReport(reportName = reportName, pageSetup = pageSetup, dataSource = dataSourceDef, formulas = formulas, sections = sections)
     }
 
     private fun extractDataSource(dataDefController: DataDefController): DataSourceDefinition {
         val parameters = mutableListOf<DatabaseParameter>()
         val fields = mutableListOf<ReportField>()
         
-        // Extract Parameters
         val paramFields = dataDefController.dataDefinition.parameterFields
         for (i in 0 until paramFields.size) {
             val param = paramFields[i] as IParameterField
-            val defaultVal = try {
-                if (param.defaultValues != null && param.defaultValues.size > 0) {
-                    param.defaultValues[0].toString()
-                } else null
-            } catch (e: Exception) {
-                null
-            }
-
-            val isRange = try {
-                param.valueRangeKind != ParameterValueRangeKind.discrete
-            } catch (e: Exception) {
-                false
-            }
-
-            parameters.add(
-                DatabaseParameter(
-                    name = param.name,
-                    dataType = param.type.toString(),
-                    defaultValue = defaultVal,
-                    isMultiValue = try { param.allowMultiValue } catch (e: Exception) { false },
-                    isRange = isRange
-                )
-            )
+            val defaultVal = try { if (param.defaultValues != null && param.defaultValues.size > 0) param.defaultValues[0].toString() else null } catch (e: Exception) { null }
+            parameters.add(DatabaseParameter(name = param.name, dataType = param.type.toString(), defaultValue = defaultVal, isMultiValue = try { param.allowMultiValue } catch (e: Exception) { false }, isRange = try { param.valueRangeKind != ParameterValueRangeKind.discrete } catch(e:Exception){false}))
         }
 
-        // Extract Database Fields
         val dbFields = dataDefController.dataDefinition.resultFields
         for (i in 0 until dbFields.size) {
             val field = dbFields[i] as IField
-            fields.add(
-                ReportField(
-                    formulaName = field.formulaForm,
-                    dbName = field.name,
-                    dataType = field.type.toString()
-                )
-            )
+            fields.add(ReportField(formulaName = field.formulaForm, dbName = field.name, dataType = field.type.toString()))
         }
-
-        return DataSourceDefinition(
-            rawQuery = "",
-            parameters = parameters,
-            fields = fields
-        )
+        return DataSourceDefinition(rawQuery = "", parameters = parameters, fields = fields)
     }
 
     private fun extractFormulas(dataDefController: DataDefController): List<FormulaDefinition> {
         val formulaList = mutableListOf<FormulaDefinition>()
         val formulaFields = dataDefController.dataDefinition.formulaFields
-
         for (i in 0 until formulaFields.size) {
             val formula = formulaFields[i] as IFormulaField
-            formulaList.add(
-                FormulaDefinition(
-                    name = formula.name,
-                    syntax = "CRYSTAL",
-                    rawText = formula.text ?: ""
-                )
-            )
+            formulaList.add(FormulaDefinition(name = formula.name, syntax = "CRYSTAL", rawText = formula.text ?: ""))
         }
         return formulaList
     }
 
-    private fun parseSection(
-        reportDefController: ReportDefController, 
-        section: ISection, 
-        areaKind: AreaSectionKind,
-        mainClientDoc: ReportClientDocument
-    ): RmefSection {
+    private fun parseSection(reportDefController: ReportDefController, section: ISection, areaKind: AreaSectionKind, mainClientDoc: ReportClientDocument): RmefSection {
         val elements = mutableListOf<RmefElement>()
         val reportObjects = section.reportObjects
-
         for (k in 0 until reportObjects.size) {
-            val obj = reportObjects[k] as IReportObject
-            val parsedElement = parseReportObject(obj, mainClientDoc)
-            if (parsedElement != null) {
-                elements.add(parsedElement)
-            }
+            val parsedElement = parseReportObject(reportObjects[k] as IReportObject, mainClientDoc)
+            if (parsedElement != null) elements.add(parsedElement)
         }
 
         val mappedSectionType = when (areaKind) {
@@ -214,108 +105,53 @@ class CrystalExtractor {
             AreaSectionKind.reportFooter -> SectionType.REPORT_FOOTER
             else -> SectionType.DETAIL
         }
-
-        val isSuppressed = try {
-            section.format.enableSuppress
-        } catch (e: Exception) {
-            false
-        }
-
-        return RmefSection(
-            name = section.name,
-            type = mappedSectionType,
-            heightInTwips = section.height,
-            isSuppressed = isSuppressed,
-            elements = elements
-        )
+        return RmefSection(name = section.name, type = mappedSectionType, heightInTwips = section.height, isSuppressed = try { section.format.enableSuppress } catch (e: Exception) { false }, elements = elements)
     }
 
     private fun parseReportObject(obj: IReportObject, mainClientDoc: ReportClientDocument): RmefElement? {
-        val bounds = Bounds(
-            leftTwips = obj.left,
-            topTwips = obj.top,
-            widthTwips = obj.width,
-            heightTwips = obj.height
-        )
+        val bounds = Bounds(leftTwips = obj.left, topTwips = obj.top, widthTwips = obj.width, heightTwips = obj.height)
 
         return when (obj) {
             is ITextObject -> {
                 val font = try { obj.fontColor?.font } catch (e: Exception) { null }
-                RmefElement(
-                    id = obj.name,
-                    type = ElementType.STATIC_TEXT,
-                    bounds = bounds,
-                    text = obj.text,
-                    font = FontSettings(
-                        name = font?.name ?: "Arial",
-                        sizePt = font?.size?.toFloat() ?: 10.0f,
-                        isBold = font?.isBold ?: false,
-                        isItalic = font?.isItalic ?: false
-                    )
-                )
+                RmefElement(id = obj.name, type = ElementType.STATIC_TEXT, bounds = bounds, text = obj.text, font = FontSettings(name = font?.name ?: "Arial", sizePt = font?.size?.toFloat() ?: 8.0f, isBold = font?.isBold ?: false, isItalic = font?.isItalic ?: false))
             }
             is IFieldObject -> {
-                val formulaForm = try {
-                    (obj.dataSource as? IField)?.formulaForm ?: obj.name
-                } catch (e: Exception) {
-                    obj.name
-                }
-                RmefElement(
-                    id = obj.name,
-                    type = ElementType.FIELD_EXPRESSION,
-                    bounds = bounds,
-                    expression = formulaForm
-                )
+                val font = try { obj.fontColor?.font } catch (e: Exception) { null }
+                var rawExpression = ""
+                
+                try {
+                    // Extract ds.name (dbName) directly to match Producer's field declarations exactly
+                    val ds = obj.dataSource as? com.crystaldecisions.sdk.occa.report.data.IField
+                    rawExpression = ds?.name ?: ds?.formulaForm ?: ""
+                } catch(e: Exception) {}
+
+                if (rawExpression.isBlank()) rawExpression = try { obj.dataSourceName ?: "" } catch(e: Exception) { "" }
+                if (rawExpression.isBlank()) rawExpression = obj.name ?: ""
+
+                // Ensure it gets wrapped in braces so the Mapper recognizes it as a Field
+                val finalExpr = if (rawExpression.startsWith("{")) rawExpression else "{$rawExpression}"
+
+                RmefElement(id = obj.name, type = ElementType.FIELD_EXPRESSION, bounds = bounds, expression = finalExpr, font = FontSettings(name = font?.name ?: "Arial", sizePt = font?.size?.toFloat() ?: 8.0f, isBold = font?.isBold ?: false, isItalic = font?.isItalic ?: false))
             }
             is ISubreportObject -> {
                 val subreportName = obj.subreportName
-                
-                // Fetch child document recursively from main report's SubreportController
                 val childDoc = mainClientDoc.subreportController.getSubreport(subreportName)
-                val childRmef = parseSubreportDocument(childDoc, mainClientDoc, subreportName)
-
-                // Fetch Parameter Links
                 val links = mutableListOf<ParameterLink>()
                 val subLinks = mainClientDoc.subreportController.getSubreportLinks(subreportName)
                 for (l in 0 until subLinks.size) {
                     val link = subLinks[l] as ISubreportLink
-                    links.add(
-                        ParameterLink(
-                            parentField = try { link.mainReportFieldName ?: "" } catch (e: Exception) { "" },
-                            childParameter = try { link.subreportFieldName ?: "" } catch (e: Exception) { "" }
-                        )
-                    )
+                    links.add(ParameterLink(parentField = try { link.mainReportFieldName ?: "" } catch (e: Exception) { "" }, childParameter = try { link.subreportFieldName ?: "" } catch (e: Exception) { "" }))
                 }
-
-                RmefElement(
-                    id = obj.name,
-                    type = ElementType.SUBREPORT,
-                    bounds = bounds,
-                    subreportName = subreportName,
-                    parameterLinks = links,
-                    childReport = childRmef
-                )
+                RmefElement(id = obj.name, type = ElementType.SUBREPORT, bounds = bounds, subreportName = subreportName, parameterLinks = links, childReport = parseSubreportDocument(childDoc, mainClientDoc, subreportName))
             }
-            is ILineObject -> {
-                RmefElement(
-                    id = obj.name,
-                    type = ElementType.LINE,
-                    bounds = bounds
-                )
-            }
-            is IBoxObject -> {
-                RmefElement(
-                    id = obj.name,
-                    type = ElementType.BOX,
-                    bounds = bounds
-                )
-            }
+            is ILineObject -> RmefElement(id = obj.name, type = ElementType.LINE, bounds = bounds)
+            is IBoxObject -> RmefElement(id = obj.name, type = ElementType.BOX, bounds = bounds)
             else -> null
         }
     }
 
     fun saveReportToJsonFile(report: RmefReport, outputFile: File) {
-        val jsonString = jsonFormatter.encodeToString(report)
-        outputFile.writeText(jsonString)
+        outputFile.writeText(jsonFormatter.encodeToString(report))
     }
 }
